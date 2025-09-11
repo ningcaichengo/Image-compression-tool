@@ -960,41 +960,57 @@
             }
         }
 
-        // 预估压缩后大小
+        // 预估压缩后大小 - 修正算法逻辑
         function estimateCompressedSize(fileData) {
             const originalSize = fileData.originalSize;
             const quality = fileData.quality;
             const isFormatConversion = fileData.isFormatConversion;
             
+            // 特殊情况：保持原格式且为相同格式的高质量压缩
+            if (!isFormatConversion && quality >= 95) {
+                // 高质量保持原格式，几乎无损，返回原大小
+                return originalSize;
+            }
+            
             if (isFormatConversion) {
                 // 格式转换的预估
                 if (fileData.originalType === 'image/png' && fileData.outputFormat === 'image/jpeg') {
-                    // PNG转JPEG通常能大幅压缩
-                    const baseReduction = 0.6; // 基础减少40%
-                    const qualityFactor = quality / 100;
-                    return Math.round(originalSize * baseReduction * qualityFactor);
+                    // PNG转JPEG压缩预估：移除错误的膨胀逻辑，恢复正常压缩算法
+                    const minRatio = 0.15; // 最高压缩到15%（低质量）
+                    const maxRatio = 0.85; // 最低压缩到85%（高质量）
+                    const qualityRatio = minRatio + (maxRatio - minRatio) * (quality / 100);
+                    return Math.round(originalSize * qualityRatio);
                 } else if (fileData.outputFormat === 'image/webp') {
                     // WebP压缩效果更好
-                    const baseReduction = 0.5;
-                    const qualityFactor = quality / 100;
-                    return Math.round(originalSize * baseReduction * qualityFactor);
+                    const minRatio = 0.1; // WebP压缩效果更好
+                    const maxRatio = 0.75;
+                    const qualityRatio = minRatio + (maxRatio - minRatio) * (quality / 100);
+                    return Math.round(originalSize * qualityRatio);
                 }
             } else {
-                // 同格式压缩的预估
+                // 同格式压缩的预估 - 修正逻辑
                 if (fileData.outputFormat === 'image/jpeg') {
-                    if (quality >= 95) return Math.round(originalSize * 0.95);
-                    if (quality >= 80) return Math.round(originalSize * 0.75);
-                    if (quality >= 60) return Math.round(originalSize * 0.55);
-                    if (quality >= 40) return Math.round(originalSize * 0.35);
-                    return Math.round(originalSize * 0.25);
+                    // JPEG重压缩：质量越高保留越多数据
+                    if (quality >= 95) return Math.round(originalSize * 0.98); // 高质量几乎无损
+                    if (quality >= 80) return Math.round(originalSize * 0.75); // 中高质量
+                    if (quality >= 60) return Math.round(originalSize * 0.55); // 中等质量
+                    if (quality >= 40) return Math.round(originalSize * 0.35); // 中低质量
+                    return Math.round(originalSize * 0.25); // 低质量
                 } else if (fileData.outputFormat === 'image/png') {
-                    // PNG压缩效果有限
-                    return Math.round(originalSize * 0.9);
+                    // PNG保持原格式：高质量保持原大小，低质量通过缩放压缩
+                    if (quality >= 80) return originalSize; // 高质量保持原大小
+                    // 低质量通过分辨率缩放实现压缩，文件大小按缩放比例的平方计算
+                    const scaleFactor = 0.5 + (quality / 100) * 0.5; // 与实际压缩逻辑保持一致
+                    const sizeReduction = scaleFactor * scaleFactor; // 分辨率缩放对文件大小的影响
+                    return Math.round(originalSize * sizeReduction);
                 }
             }
             
-            // 默认预估
-            return Math.round(originalSize * (quality / 100) * 0.8);
+            // 默认预估 - 修正逻辑：质量越高文件越大
+            const minRatio = 0.3;
+            const maxRatio = 0.9;
+            const qualityRatio = minRatio + (maxRatio - minRatio) * (quality / 100);
+            return Math.round(originalSize * qualityRatio);
         }
 
         // 确定输出格式的函数
@@ -1054,7 +1070,26 @@
                         // 智能质量参数调整
                         let actualQuality;
                         if (outputFormat === 'image/png') {
-                            actualQuality = undefined;
+                            // PNG是无损格式，不支持质量参数
+                            // 对于低质量设置，通过降低分辨率来模拟压缩效果
+                            if (quality < 80) {
+                                const scaleFactor = 0.5 + (quality / 100) * 0.5; // 质量20% = 0.6倍, 质量80% = 0.9倍
+                                const newWidth = Math.round(canvas.width * scaleFactor);
+                                const newHeight = Math.round(canvas.height * scaleFactor);
+                                
+                                // 创建缩放后的canvas
+                                const scaledCanvas = document.createElement('canvas');
+                                const scaledCtx = scaledCanvas.getContext('2d');
+                                scaledCanvas.width = newWidth;
+                                scaledCanvas.height = newHeight;
+                                scaledCtx.drawImage(canvas, 0, 0, newWidth, newHeight);
+                                
+                                // 用缩放后的canvas替换原canvas
+                                canvas.width = newWidth;
+                                canvas.height = newHeight;
+                                ctx.drawImage(scaledCanvas, 0, 0);
+                            }
+                            actualQuality = undefined; // PNG不使用质量参数
                         } else {
                             // 对于高质量设置，使用更保守的压缩
                             if (quality >= 95) {
@@ -1175,7 +1210,7 @@
             };
         }
 
-        // 批量更新防抖处理 - 使用懒加载
+        // 批量更新防抖处理 - 智能缓存检查
         const debouncedBatchUpdate = debounce(() => {
             currentFiles.forEach(fileData => {
                 if (fileData.quality !== compressionQuality) {
@@ -1184,8 +1219,19 @@
                     const selectedStrategy = document.querySelector('input[name="format-strategy"]:checked').value;
                     fileData.outputFormat = determineOutputFormat(fileData.originalType, selectedStrategy);
                     fileData.isFormatConversion = fileData.outputFormat !== fileData.originalType;
-                    // 使用懒加载重新预估
-                    compressImageLazy(fileData);
+                    
+                    // 检查是否有该质量的缓存结果
+                    const cacheKey = `${fileData.outputFormat}-${fileData.quality}`;
+                    if (fileData.compressionCache && fileData.compressionCache.has(cacheKey)) {
+                        // 使用缓存的实际压缩结果
+                        const cachedResult = fileData.compressionCache.get(cacheKey);
+                        fileData.compressedSize = cachedResult.size;
+                        fileData.compressedBlob = cachedResult.blob;
+                        updateFileDisplay(fileData);
+                    } else {
+                        // 没有缓存，使用懒加载重新预估
+                        compressImageLazy(fileData);
+                    }
                 }
             });
             updateUI();
@@ -1283,7 +1329,14 @@
                             description = '轻微优化';
                         }
                     } else if (fileData.outputFormat === 'image/png') {
-                        description = `PNG优化 (节省${compressionRatio}%)`;
+                        // PNG压缩通过分辨率缩放实现
+                        if (fileData.quality < 80) {
+                            const scaleFactor = 0.5 + (fileData.quality / 100) * 0.5;
+                            const scalePercent = Math.round(scaleFactor * 100);
+                            description = `PNG缩放${scalePercent}% (节省${compressionRatio}%)`;
+                        } else {
+                            description = `PNG保持 (节省${compressionRatio}%)`;
+                        }
                     } else {
                         description = `节省${compressionRatio}%`;
                     }
@@ -1292,10 +1345,10 @@
                 sizeInfoElement.textContent = 
                     `${formatFileSize(fileData.originalSize)} → ${formatFileSize(fileData.compressedSize)} (${estimatePrefix}${description})`;
                 
-                // 仅在实际压缩完成后启用下载按钮
+                // 在预估完成后就启用下载按钮（点击时会自动触发实际压缩）
                 const downloadBtn = document.querySelector(`[data-id="${fileData.id}"] .btn-download`);
                 if (downloadBtn) {
-                    downloadBtn.disabled = !fileData.compressedBlob;
+                    downloadBtn.disabled = !fileData.compressedSize; // 有预估大小就启用
                 }
             }
         }
@@ -1333,14 +1386,24 @@
             return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
         }
 
-        // 文件质量更新 - 实时响应（懒加载）
+        // 文件质量更新 - 智能缓存检查
         function updateFileQuality(id, quality) {
             const fileData = currentFiles.find(f => f.id === id);
             if (fileData && fileData.quality !== parseInt(quality)) {
                 fileData.quality = parseInt(quality);
                 
-                // 使用懒加载重新预估
-                compressImageLazy(fileData);
+                // 检查是否有该质量的缓存结果
+                const cacheKey = `${fileData.outputFormat}-${fileData.quality}`;
+                if (fileData.compressionCache && fileData.compressionCache.has(cacheKey)) {
+                    // 使用缓存的实际压缩结果
+                    const cachedResult = fileData.compressionCache.get(cacheKey);
+                    fileData.compressedSize = cachedResult.size;
+                    fileData.compressedBlob = cachedResult.blob;
+                    updateFileDisplay(fileData);
+                } else {
+                    // 没有缓存，使用懒加载重新预估
+                    compressImageLazy(fileData);
+                }
                 
                 // 更新滑块显示
                 const qualitySpan = document.querySelector(`[data-id="${id}"] .file-quality span`);
