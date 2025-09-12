@@ -90,3 +90,22 @@ open index.html
 - 使用 Web Workers 处理大图片避免 UI 阻塞
 - 实现图片尺寸限制防止内存溢出  
 - 批量处理时显示进度反馈
+
+## 数据分析与监控
+
+项目集成了完整的用户行为分析系统：
+
+### Google Analytics (GA4)
+- **测量ID**: `G-QSRQHLT7CB`
+- **功能**: 网站访问统计、用户流量分析、页面性能监控
+- **隐私**: 符合GDPR要求，仅收集匿名统计数据
+
+### Microsoft Clarity
+- **项目ID**: `t9n641d31c`  
+- **功能**: 用户行为热图、会话录制、点击路径分析
+- **优势**: 免费提供深度用户体验洞察
+
+### 部署信息
+- **仓库**: https://github.com/ningcaichengo/Image-compression-tool
+- **在线访问**: https://ningcaichengo.github.io/Image-compression-tool/
+- **部署方式**: GitHub Pages 自动部署
